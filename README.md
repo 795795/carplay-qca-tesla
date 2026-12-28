@@ -1,7 +1,7 @@
-# CarPlay v8.2 QCA for Tesla INFOZ (2026.26.200.11)
+# CarPlay v8.2.1 QCA for Tesla INFOZ (2026.26.200.11)
 
 Tesla Model 3 MCU（INFOZ 2026.26.200.11）上的
-QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.2），`/var` 布局 + bind，不改只读根分区。
+QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.2.1），`/var` 布局 + bind，不改只读根分区。
 
 ## 优化项目
 
@@ -26,7 +26,7 @@ QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.2），`/var` 布局
 ## 目录
 
 - `README-v8.1-qca-full.md` — 从 0 开始的逐行安装/升级/回退操作（8.2 只需替换 `carplay-d`）
-- `carplay-d` — 接收端（`1.0.2+qca.8.2`）
+- `carplay-d` — 接收端（`1.0.2+qca.8.2.1`）
 - `start.sh` / `stop.sh` / `check.sh` / `bt-type`
 - `web/` — `http/index.html`、`config`、`webapp.json`、`websocket.json`、`icon.png`
 - `firewall.d/carplay.iptables` — 应用网络策略（WLAN1 上 TCP 7000/7011/7012、
@@ -38,11 +38,26 @@ QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.2），`/var` 布局
 
 | 文件 | SHA-256 |
 |---|---|
-| `carplay-d` | `49b7ab9684fede170e41caf78f419a2fbb88f52d2051905cc3dc41b3fe6566fc` |
+| `carplay-d` | `d6bb674234ed64559eae970eabd56e13d161c92297e32845581d363c573d6c2f` |
 | `web/http/index.html` | `1047f88cad959f8de476317633b7bb99231ceedc50effb3caac7df91f962ff40` |
 | `web/webapp.json` | `01c290cea0c085b0daa817b0e767b3398e3fd24aca630dbf332c84fc86d514cf` |
 | `firewall.d/carplay.iptables` | `74c8bee672a8f1933596d19a5abf1dbe0e4c85230a2177657add1c90ecbeb1c7` |
 | `start.sh` | `410866a5a3117c62760268fbc995048fe8dc200eddbc522850c198e07cca607e` |
+
+## 8.2 → 8.2.1 改动（音乐无声修复）
+
+只有 `carplay-d` 变化（35,099,368 B）。其余文件、脚本、配对、偏好、MFi 身份沿用 8.2。
+
+- **根因**：原厂 `audiod` 预开了 `ringTone` 和 `emergency`（`persist=0`）两条常驻记录，8.2 把
+  `enabled` 当作「正在播放」，提前停止申请路由，结果 `cabin.media_route` 卡在 `busy`——
+  解码块在走但没有声音。
+- **修法**：只对「属主为 `audiod`、`persist=0`、PCM 与流同名、角色精确匹配」的这两条常驻
+  记录做例外处理；接收端**不关闭、不改写**它们。保留通话与其他音源保护；补查 `ROLE_ECALL`
+  与同一份 stream-dump 末尾的 `call_active` / `ecall_active` / `soc_call_active`；原车状态
+  返回无效时允许下次查询再判断；已发出的暂停不重发。
+- **可观测**：新增 `media_blocks_written` 计数（写入 `aplay` 输入管道的整块音乐 PCM 数），
+  用来判断到底有没有输出。
+- 实车操作见 `docs/CarPlay-8.2.1-实车操作.txt`。
 
 ## 8.1 → 8.2 改动
 

@@ -1,5 +1,4 @@
 ﻿CarPlay 8.2 QCA    相对 8.1 的改动
-
 运行时只有 carplay-d 发生变化。WebApp、启动和停止脚本、蓝牙选择脚本和网络规则均沿用 8.1。没有更换固件库、写 MEDIA_stream 等 DV、修改音量或控制手机配对。
 
 原车声道
@@ -24,3 +23,15 @@
   carplay-d/src/cabin.rs                 根据实际 PCM 延迟打开播放设备，接入路由和诊断状态
   carplay-d/src/cabin/media_route.rs     audiod 查询、复用、申请、检查、释放与测试
   carplay-d/src/cabin/focus.rs           固定状态读取、一次性暂停和私有总线测试
+
+CarPlay 8.2.1 QCA    相对 8.2 的改动
+
+只有 carplay-d 变化（35,099,368 B，1.0.2+qca.8.2.1）。脚本、web/*、firewall.d、bt-type、MFi 身份全部沿用 8.2。
+
+音乐无声修复
+  现象：解码块在走（2 秒内 18762 -> 18852，错误 0）但没声音，cabin.media_route 一直是 busy。
+  根因：原厂 audiod 预开了 ringTone 和 emergency 两条常驻记录（persist=0），8.2 把 enabled 误判为「正在播放」，提前停止申请路由。
+  修法：只对「属主为 audiod、persist=0、PCM 与流同名、角色精确匹配」的这两条记录做例外；不关闭、不改写它们。
+  保留通话与其他音源保护，补查 ROLE_ECALL 及同一份 stream-dump 末尾的 call_active / ecall_active / soc_call_active。
+  原车状态明确返回无效时，允许下次查询再判断，避免白用一次暂停机会；已发出的暂停不反复发送。
+  新增可观测计数 media_blocks_written（写入 aplay 输入管道的整块音乐 PCM 数），用来判断到底有没有输出。
