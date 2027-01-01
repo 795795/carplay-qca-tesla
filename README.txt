@@ -1,41 +1,54 @@
-﻿CarPlay 8.2 QCA    原车音乐暂停与音频路由
-接收端版本 1.0.2+qca.8.2    适用环境 2026.26.200.11 INFOZ
+﻿CarPlay 8.5  |  QCA  |  从 8.4 升级
 
-从 8.1 更新
+适用于 INFOZ 2026.26.200.11，已有 8.4、bluez-qca 和正常的 /var/car-menu/carplay-v5 布局。
+8.4 配套的接收端可为 1.0.2+qca.8.2 或 8.2.1。本次接收端也更新，启动后显示 1.0.2+qca.8.5。
+沿用现有 WebApp 目录、配对和身份文件。包内不含个人身份文件、固件或模拟器。
 
-1. 驻车后关闭 CarPlay 页面，沿用原安装目录的 stop.sh 停接收端。先备份当前运行的 carplay-d。
-2. 只替换实际执行的那个 carplay-d。原有 /var/car-menu/carplay-v5 布局通常用 exec/carplay-d，请以当前 start.sh 的 BIN 为准，保留原属主和可执行权限。
-3. 沿用原 start.sh 启动，重新打开 CarPlay。脚本、WebApp、bt-type、网络、配对、身份文件、偏好和原车库均无需修改。无需重启 QtCar。
-4. 网页仍显示 8.1。请以接收端 --version 或 /api/status 的 version 为准，应为 1.0.2+qca.8.2。
-5. 要回退时，停接收端，换回备份的 carplay-d，按原方式启动。
+升级
 
-测试方法
+驻车时彻底关闭旧 CarPlay 页面，保留原有挂载、上传目录和 carplay-v5 目录。安装会中断当前 CarPlay 会话。
+电脑上先解压，在能看到 carplay-8.5 文件夹的位置打开 PowerShell。沿用原来的 $KEY 和 $T。
 
-打开右上角“日志”并开启“原车声道”，然后在 iPhone 的 CarPlay 里播放音乐。8.1 网页仍默认走网页音频，重新打开页面后请确认开关。仅配对、打开界面、静音数据、导航提示或 Siri 本身不触发音乐暂停。
+scp -O -P 2222 -i $KEY -r .\carplay-8.5 "${T}:/var/car-menu/"
+ssh -p 2222 -i $KEY $T
 
-先让 QQ 音乐或蓝牙音乐播放，再从 CarPlay 开始播放一首歌。若原车报告该音乐正在播放，接收端会尝试一次原车暂停操作，等播放状态确认后再接入。请观察是否真的停了原车音乐、CarPlay 是否出声。用同一部 iPhone 同时作蓝牙音乐源时，车机暂停指令可能也传到手机，需实测。没有切换蓝牙栈，也不会主动断开设备。
+在目标控制台执行
 
-播放过程中手动切回音乐源，接收端在下次检查时让出路由，同一段连续播放不会反复暂停别的 App。若要重新请求，可暂停 CarPlay 音乐超过 2 秒后再播放。原车通话优先。退出时不会自动恢复之前的音乐，避免误播。
+bash /var/car-menu/carplay-8.5/install.sh
 
-查看状态
+看到 CarPlay 8.5 installed 后重新打开应用。右上角应为“连接日志 · 8.5”。
+若提示 armed，表示程序在等应用打开。若出现错误，请保留第一条报错。不要修改 SHA256SUMS 或将执行文件改为 bt 所有。
+安装器核对 8.4 版本、文件所有权和已生效的应用目录。备份需要额外约 35 MB，建议上传后预留 100 MB。
+若页面仍显示旧版，先完全退出 WebApp 后重新进入，单独收起抽屉可能保留旧页面。
 
-在原来的 SSH 窗口执行以下只读命令。
-nsenter --net=/var/run/netns/chromium curl -fsS --max-time 3 http://127.0.0.1:49530/api/status | jq '{version,phase,audio,cabin}'
-grep -a 'CarPlay media route' /var/log/carplay/current | tail -n 15
+日常使用
 
-cabin.media_route 的含义
-  idle               当前无本机持有的播放请求
-  pausing            已发一次暂停，等原车确认
-  owned              自己申请的 mediaserver 已启用，输出目标为车内
-  shared             复用已有的车内 mediaserver 路由
-  music_active       原车音乐仍在播放，或用户已经切回了音乐应用
-  call / busy        通话或其他优先通道占用，暂不接管
-  focus_unavailable  无法确认原车媒体状态，暂不暂停
-  unavailable        无法确认音频路由，请同时看 cabin.audio 是否为 fallback
-  release_failed     释放时无法核对归属或未收到确认，请保留日志
+打开应用，点击一次“启动 CarPlay”。同一接收端运行期间，手机离开再回来，车机蓝牙重新连上后自动尝试配网。
+收起抽屉不主动终止无线会话。新开页面或系统重建 Chromium 网络空间后，可能需要再点一次启动。
+在等待页点“重新连接”，可立即重新检查热点和蓝牙引导。正常播放时不提供这个操作。
+若接收端意外退出，已启动的前台页面在待命服务报告 exited 后会额外尝试启动一次。
+首次打开、启动失败、页面隐藏和普通待命都不会自动发起首次连接。
 
-owned 和 shared 仅证明路由快照符合条件。实际出声还取决于手机是否在发非静音音频、车内音量、静音和原厂混音器。若仍无声，请在原车声道打开且音乐正在播放时保留上述两行输出。不要提供配对身份或网络密码。
+排查
 
-包内资料
+右上角连接日志列出蓝牙、热点、身份确认、发送 Wi-Fi 配置、AirPlay 连接和画面阶段。
+“热点地址服务已就绪”只表示分配地址的服务在运行。“已向 iPhone 发送 Wi-Fi 配置”只表示完成发送。
+“热点正在使用中”表示已有接口无法核实归属。早于 8.5 的遗留热点可能没有标记，新版会保留它。
+“网页与本机接收端的连接中断”只描述网页的本机通道。请同时查看后面的手机会话事件。
+需要反馈时保持页面打开，可用下面两行只读检查。提供阶段码即可，无需提供地址、网络名或密码。
 
-CHANGES.txt 为改动逻辑和参考。tests/RESULTS.txt 为验证范围。source/cars-build.tar.gz 为完整接收端源码快照，source/files 单列变更文件，source/v8.2-vs-v8.1.diff 为源码差异。SHA256SUMS 可供校验。包中不含固件、模拟器、证书或个人配对文件。
+/sbin/sv status /var/car-menu/carplay-v5/exec/carplay-app
+nsenter --net=/var/run/netns/chromium curl -q --noproxy '*' -fsS -m 3 http://127.0.0.1:49530/api/status | jq -c '{launcher,version,phase,last,ready:.mfi.ready,channel:.wifi_channel,frames:.video.frames_total,events:[.events[]?[1]]}'
+
+回退
+
+保留本包目录和 /var/car-menu/carplay-v5/run/before-85。驻车时退出页面，保留现有部署，运行下列命令。
+
+bash /var/car-menu/carplay-8.5/install.sh rollback
+
+回退恢复安装前的程序、启动脚本、两个页面及其启动地址。不会删除手机配对及个人数据。
+只想停止本次运行时，可以执行下列命令。
+
+bash /var/car-menu/carplay-v5/stop.sh
+
+本包不新增挂载、开机项或对原厂系统文件的写入。断电后，原有临时挂载和进程消失，/var 里的文件与备份可继续保留。普通休眠不等于断电重启。

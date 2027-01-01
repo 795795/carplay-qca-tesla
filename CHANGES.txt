@@ -1,37 +1,54 @@
-﻿CarPlay 8.2 QCA    相对 8.1 的改动
-运行时只有 carplay-d 发生变化。WebApp、启动和停止脚本、蓝牙选择脚本和网络规则均沿用 8.1。没有更换固件库、写 MEDIA_stream 等 DV、修改音量或控制手机配对。
+﻿CarPlay 8.5  |  重连改动和验证范围
 
-原车声道
-  8.1 将 PCM 交给 aplay 后，就可能停止向网页送音频。即使打开了虚拟 PCM，路由没有接到车内仍会无声。
-  8.2 从非静音媒体采样开始，在已有播放线程中核对原厂 audiod 的 stream-dump，检查 stream、owner、pcm、enabled、sink 及 role。优先复用通往 SINK_CABIN 的 mediaserver。没有可用路由且状态允许时，用带本次进程号的所有者申请，收到应答后重新读取并核实。提示流单独走 plug:app_out_announcement。
-  参考 AllPlay 的申请、复用和归属复核思路，按现有 Rust 接收端重新实现。另加音乐暂停确认、播放期间复查和退出清理。
-  https://github.com/XiaoMiku01/allplay-tesla/blob/f09bbbb4d8ee8a2673083755954233cea5ecce76/src/receiver/media_route.cpp
+范围
 
-和原车音源配合
-  识别到原车媒体管理器、a2dp 或 chromium-app 的车内路由时，原有车端辅助进程通过独立的本地通道读取 GUI_phoneCallActive 与 GUI_mediaPlaybackStatus。没有新网络监听，也没有给网页添加远程控制命令。GPS 通道与媒体状态分开。
-  GUIPlaybackStatusNameMap 在本版 libQtCarGUI 的虚拟地址 0x53BB5E0，0 Stopped、1 Playing、2 Paused。原厂暂停入口是 com.tesla.CenterDisplayDbus.pauseMedia()。QtCar 的 CenterDisplayDbusServiceImpl::pauseMedia 0x5AE540 经 CenterDisplayHandlerImplCommon::pauseMedia 0x584AD0 到 libQtCarMediaV2 的 MediaController::pause 0x101E4D0、doPause 0x1025F30 和 MediaMasterSourceController::pause 0xFFC100。这是显式暂停接口。没有调用播放或切换播放状态接口。
-  检测到其他音乐正在播放时只尝试暂停一次。约 160 毫秒后随下一个有效音频块首次复查，此后连续播放期间约每秒复查一次。即使原车保留了 A2DP 或 QQ 音乐的通道，只要状态确认暂停或停止，便可继续申请或复用。若仍在播放则等待，绝不循环发送暂停。系统拒绝暂停、状态无效或通话占用时不强行切换。
-  这里借用原厂暂停动作。没有向 MediaV2 注册新的应用音源，也没有把整个娱乐模式或媒体焦点系统替换掉。手动切源、同一手机的 AVRCP 联动、通话前后行为需在车上确认。
+以 8.4 应用和其沿用的 8.2.1 接收端为基线。接收端改动集中在三个 Rust 文件。沿用原厂 Chromium、WebApp HTTP、BlueZ、wpa_supplicant、待命器和原有单独热点模式。本次没有更换蓝牙栈，没有修改防火墙、编解码、音频路由、网络共享或手机钥匙配置。
 
-释放和回退
-  同时存在多条媒体流时，共用一份路由。全部停止、持续静音或无块约 2 秒、页面关闭、断线或正常停服务时，按使用情况释放。释放前再次核对，仅对自己申请且仍归自身的 mediaserver 发出释放请求。复用的流不释放。
-  音频服务或设备失败时沿用 8.1 的网页回退。对于其他应用占用、通话和状态不明确的情况，接收端让路而不另开一路播放。系统强杀或断电无法保证有退出回调。
+一、热点已经出现，手机仍未加入
 
-源码变化
-  carplay-d/src/main.rs                  版本与正常退出清理、随原辅助进程启动媒体状态处理
-  carplay-d/src/vehicle_sap.rs           复用辅助进程，新增私有本地音频通信通道，未改热点逻辑
-  carplay-d/src/cabin.rs                 根据实际 PCM 延迟打开播放设备，接入路由和诊断状态
-  carplay-d/src/cabin/media_route.rs     audiod 查询、复用、申请、检查、释放与测试
-  carplay-d/src/cabin/focus.rs           固定状态读取、一次性暂停和私有总线测试
+carplay-d/src/main.rs
+AppState::restart_supervisors 仅在车机模式下取消被动监听回退。热点正常但 BlueZ 探测尚未成功时记录 BT_RECOVERING，将主动 iAP2 引导留给轮询重试。
+api_control 将手动重连请求交给同一个轮询器串行处理。正在播放时拒绝重连。用户点一次，无需重启系统服务。
 
-CarPlay 8.2.1 QCA    相对 8.2 的改动
+carplay-d/src/vehicle_sap.rs
+connected 将蓝牙服务查询超时与实际断开区分开。沿用配对、已连接、iAP2 能力及指定手机过滤。没有指定手机时只在候选唯一时继续。
+follow 不再仅靠热点参数相同就跳过处理，还要确认无线引导实例已启动。热点可用时复用已有配置。对于 QCA 建热点失败或蓝牙引导尚未就绪，按 4、8、16、30 秒退避，轮询和实际调用另需时间。引导已启动后的协议内重试沿用原实现。
+参考了 AllPlay 对手动请求、已配对设备和失败退避的处理。没有移植它的守护程序。
+https://github.com/XiaoMiku01/allplay-tesla/blob/2392588402ccf64370d6d7c5046deff57e1e657a/src/rootd/rootd_reconnect.c
 
-只有 carplay-d 变化（35,099,368 B，1.0.2+qca.8.2.1）。脚本、web/*、firewall.d、bt-type、MFi 身份全部沿用 8.2。
+carplay-d/src/vehicle_sap/standalone.rs
+独立 AP 管理器用随进程释放的本地套接字防止重复管理。自建 wlan1 带有临时 ifalias 标记。重启时按接口索引、标记、当前热点身份和 supplicant 对象核实归属后，释放遗留的自有接口并重新建网，原密码不落盘。
+旧版热点没有此标记，或驱动不允许设置标记、当前 AP 身份不明时不会强制清理。未确认的占用记录为 AP_BUSY。接口释放前重新核对 supplicant 路径，避免沿用服务重启前的对象号。
 
-音乐无声修复
-  现象：解码块在走（2 秒内 18762 -> 18852，错误 0）但没声音，cabin.media_route 一直是 busy。
-  根因：原厂 audiod 预开了 ringTone 和 emergency 两条常驻记录（persist=0），8.2 把 enabled 误判为「正在播放」，提前停止申请路由。
-  修法：只对「属主为 audiod、persist=0、PCM 与流同名、角色精确匹配」的这两条记录做例外；不关闭、不改写它们。
-  保留通话与其他音源保护，补查 ROLE_ECALL 及同一份 stream-dump 末尾的 call_active / ecall_active / soc_call_active。
-  原车状态明确返回无效时，允许下次查询再判断，避免白用一次暂停机会；已发出的暂停不反复发送。
-  新增可观测计数 media_blocks_written（写入 aplay 输入管道的整块音乐 PCM 数），用来判断到底有没有输出。
+二、网页提示画面通道断开
+
+web/http/index.html
+区分本机 WebSocket 断线与 iPhone 无线会话中断。恢复到前台时，为尚在重连的本机通道重新给出 15 秒响应时间。
+若本页由用户启动且曾进入接收端就绪状态，前台发现待命器返回 exited 时自动尝试一次。连续异常不循环启动。手动“重新连接”沿用 /api/control 的 restart 请求，限制连续点击。收起抽屉保持接收端现有会话。
+安装时仅更新本应用的启动网址查询参数，区分旧页面缓存。安装前的两个配置文件均会备份。
+网页保留最近 80 条记录，接收端状态返回近期 32 个事件。用户可据此区分热点检查、蓝牙引导、身份确认、Wi-Fi 参数发送、发起会话和收到 TCP 连接。日志中的 Wi-Fi 发送成功不等同于手机已入网，画面首帧也单独确认。
+
+三、验证结果与边界
+
+tests/airlink.log
+原厂内核 5.4.302-INFOZ，系统 2026.26.200.11。离线 QEMU 内使用原版 BlueZ、车端蓝牙服务、ConnMan 与 wpa_supplicant，使用虚拟蓝牙、虚拟 Wi-Fi、隔离的模拟手机及一次性测试身份。通过应用 HTTP 接口模拟前台选择和点击。
+
+第 1 轮模拟新手机配对，蓝牙引导、iAP2、WPA2、DHCP、StartSession 和视频建立。首个画面会话的收帧计数从 4 增至 11。
+模拟离车时断开手机蓝牙和无线链路，确认媒体不活跃、回到等待蓝牙，并保留原有配对。
+第 2 轮由台架模拟已配对手机回来，通过原厂 QtCarBluetooth 发起普通连接，并在仍等待时调用虚拟设备的 BlueZ 连接接口。原厂服务记录 Connection successful。恢复蓝牙后，CarPlay 自动重新配网。未重复配对，未再点击启动或重新连接，接收端进程号和启动时间不变。画面会话编号从 1 变为 2，新会话独立收帧数从 8 增至 15。
+第 3 轮是单独的异常测试。只终止热点管理子进程，保留自有热点。接收端退回待命后，台架额外发送一次启动请求。确认记录 AP_RESTORED，旧热点由归属检查识别和释放，重新收帧 7 至 15。最后停止服务，自有 AP 被移除。
+
+早期虚拟无线设备只给底层网卡改名，保留了旧地址和接口索引，第二次启动 AP 失败。最终测试使用真实销毁和重新创建的虚拟网卡，接口索引从 6 改为 7。这个改动仅在台架中。测试使用 2.4 GHz 信道 6。
+模拟覆盖手机离开、连接中断和再次上线。未模拟整车物理深睡、真实 iPhone 的后台唤醒、5 GHz 射频环境或实际面板显示。测试判据是重新建立会话和新收到的视频帧。没有根据这些结果判定用户当次故障的唯一原因。
+
+tests/reconnect.log
+同一台离线 QEMU、同一配对，专门在接收端的私有测试环境模拟 BlueZ 探测程序短时不可用。原厂 BlueZ 仍在运行，设备列表可读。
+8.4 的 8.2.1 接收端已显示 AP_READY，但转入 PASSIVE。探测恢复 13 秒后仍无主动呼叫。
+8.5 报告 BT_RECOVERING，在同一热点上重新引导。手动发出一次 restart 请求后可见 AP_MANUAL 和新一轮 BT_READY，热点接口未被重建。故障注入仅用于测试，没有随包安装。
+
+tests/web.log
+Node.js 运行 31 项网页逻辑测试，包括页面冻结 120 秒后恢复、手动重连防连点、活动会话保护、隐藏页面处理、异常退出后仅自动启动一次，以及配网事件显示。网页自动补发启动请求的行为在此单独测试。
+
+tests/upgrade.log
+原厂内核单独测试 8.4 到 8.5 升级、重复安装和回退。原厂 configure-chromium 读取应用配置，29941 上的原厂 HTTP 服务按新地址返回 8.5 网页。待命监听使用 nobody，接收端使用 bt。用占位身份确认能进 WAIT_MFI，避免误当成有效手机测试。
+核对安装文件归属与权限，回退后 12 项哈希、属主、组和权限均与升级前一致。

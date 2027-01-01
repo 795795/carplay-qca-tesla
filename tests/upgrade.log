@@ -1,0 +1,53 @@
+BENCH_INIT
+KERNEL 5.4.302-INFOZ
+NVME scratch serial=CP85LABONLY          size=524288
+GUEST nobody=65534 nsenter=/usr/bin/nsenter
+BASELINE 8.2.1 daemon, noexec var, exec bind, read-only active web bind
+BOARD QCA fixture, no powered Bluetooth, invalid placeholder text
+CHROMIUM separate loopback network namespace
+OPEN default Chromium via stock run TIDK selection and configure-chromium
+SETUP real 8.4 installer from 8.2.1 receiver
+WATCH runsv=350 carplay-wait=353
+OPEN carplay.native via stock run TIDK selection and configure-chromium
+HTTP GET http://127.0.0.1:29941/ sha256=896bd63fdf2d015e6c13fe08fb86558ecd64c29c613984ad5a60c2bbb7cedc7e
+HTTP OEM simple-http-server as chromium-webapp-http, stock flags and FIFO
+STANDBY launcher=8.4 last=idle nobody, endpoint only inside chromium
+CLICK before HTTP 202 STARTING
+RECEIVER before carplay-d --vehicle-bt under bt, version=1.0.2+qca.8.2.1 phase=WAIT_MFI mfi.ready=false transport=none
+UPGRADE live 8.4 to 8.5, existing browser profile selected
+WATCH runsv=704 carplay-wait=709
+STANDBY launcher=8.5 last=idle nobody, endpoint only inside chromium
+FILE 0:0:700 /var/car-menu/carplay-v5/run/before-85
+FILE 0:0:755 /var/car-menu/carplay-v5/exec/carplay-d
+FILE 0:0:755 /var/car-menu/carplay-v5/exec/carplay-wait
+FILE 0:0:755 /var/car-menu/carplay-v5/exec/carplay-app/run
+FILE 0:0:755 /var/car-menu/carplay-v5/start.sh
+FILE 0:0:755 /var/car-menu/carplay-v5/check.sh
+FILE 0:0:644 /var/car-menu/carplay-v5/web/http/index.html
+FILE 0:0:644 /var/car-menu/carplay-v5/web/config
+FILE 0:0:644 /var/car-menu/carplay-v5/web-apps-merged/carplay.native/http/index.html
+FILE 0:0:644 /var/car-menu/carplay-v5/web-apps-merged/carplay.native/config
+FILE 0:0:644 /usr/tesla/UI/assets/web-apps/carplay.native/http/index.html
+FILE 0:0:644 /usr/tesla/UI/assets/web-apps/carplay.native/config
+UPGRADE 6 checksums, changed receiver, backed up assets and config, file permissions verified
+CLOSE stock finish profile cleanup
+OPEN carplay.native via stock run TIDK selection and configure-chromium
+HTTP GET http://127.0.0.1:29941/?v=8.5 sha256=a28b685fa7b3dcd1f1e0e71f3fe986eb834f5b7e3f076e9871c632e30591be92
+HTTP OEM simple-http-server as chromium-webapp-http, stock flags and FIFO
+STANDBY launcher=8.5 last=idle nobody, endpoint only inside chromium
+REPEATED_INSTALL same native runsv
+CLICK after HTTP 202 STARTING
+RECEIVER after carplay-d --vehicle-bt under bt, version=1.0.2+qca.8.5 phase=WAIT_MFI mfi.ready=false transport=none
+ROLLBACK live 8.5 to existing 8.4 installation
+WATCH runsv=1135 carplay-wait=1140
+STANDBY launcher=8.4 last=idle nobody, endpoint only inside chromium
+CLOSE stock finish profile cleanup
+OPEN carplay.native via stock run TIDK selection and configure-chromium
+HTTP GET http://127.0.0.1:29941/ sha256=896bd63fdf2d015e6c13fe08fb86558ecd64c29c613984ad5a60c2bbb7cedc7e
+HTTP OEM simple-http-server as chromium-webapp-http, stock flags and FIFO
+STANDBY launcher=8.4 last=idle nobody, endpoint only inside chromium
+CLICK restored HTTP 202 STARTING
+RECEIVER restored carplay-d --vehicle-bt under bt, version=1.0.2+qca.8.2.1 phase=WAIT_MFI mfi.ready=false transport=none
+ROLLBACK 12 files exact SHA256 and uid:gid:mode, standby restored, original receiver relaunched
+CLOSE stock finish profile cleanup
+BENCH_PASS

@@ -54,7 +54,7 @@ radio(){
         echo "INFO driver concurrency verified only by starting AP"
     fi
 }
-receiver(){ fetch 49530/api/status | jq -e '.ok and .mfi.ready'; }
+receiver(){ set -o pipefail; fetch 49530/api/status | jq -e '.ok and ((.phase=="STANDBY" and .launcher=="8.5") or .mfi.ready)'; }
 policy(){ iptables -S "$1" | grep -F -- "$2" | grep -F '7000,7011,7012' | grep -F '192.168.22.3-192.168.22.254' | grep -F -- '-j ACCEPT'; }
 if [ "${1:-}" = front ]; then
     front && adapter || exit 1
@@ -68,7 +68,7 @@ check "wlan1 response policy" policy WLAN1_OUTPUT '-o wlan1'
 fi
 check "WebApp files" test -r "$web/http/index.html"
 check "Chromium namespace" test -f "$ns"
-check "receiver and identity" receiver
+check "standby or running receiver with identity" receiver
 check "active application" grep -Fxq "$web" "$run/chromium/config.active"
 check "WebApp local HTTP" fetch 29941/
 check "TIDK window" grep -Fxq "TIDK_WINDOW_NAME=$name" "$vars"
@@ -79,5 +79,5 @@ if test -r "$geo";then awk '$4=="cid" || $4=="window"{print $4,$6,$7,$8,$9}' "$g
 if [ "$kind" = bluez-tcu ];then
 if test -d /sys/class/net/wlan1;then echo "INFO wlan1 exists";else echo "INFO wlan1 absent (normal before hotspot startup)";fi
 fi
-fetch 49530/api/status 2>/dev/null | jq -c '{phase,frames:.video.frames_total}' 2>/dev/null || :
+fetch 49530/api/status 2>/dev/null | jq -c '{launcher,version,phase,last,ready:.mfi.ready,frames:.video.frames_total}' 2>/dev/null || :
 exit "$fail"

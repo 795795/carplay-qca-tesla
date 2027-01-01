@@ -1,0 +1,74 @@
+=====================================================================
+ CarPlay 8.5 QCA 实车操作（8.4 → 8.5）
+ 固件 2026.26.200.11 / Model 3 Intel MCU (INFOZ)   ·   2026-12-31
+=====================================================================
+
+ 适用范围：车上已部署 8.4（含 bluez-qca 与正常 /var/car-menu/carplay-v5 布局）。
+ 8.4 配套的接收端可为 1.0.2+qca.8.2 或 8.2.1。
+ 本次接收端也更新，启动后显示 1.0.2+qca.8.5。
+
+ 备份：安装器自动建 /var/car-menu/carplay-v5/run/before-85（含 ORIGINALS），
+ 约需 35 MB，建议上传后预留 100 MB。不要修改 SHA256SUMS，不要把执行文件
+ 改为 bt 所有。
+
+ PC 端变量（PowerShell，在能看到 carplay-8.5 文件夹的位置）
+ ---------------------------------------------------------
+  $KEY = 'C:\Users\N23558\Downloads\fsd_usb_auto_ssh\usbauto_ssh_ed25519'
+  $T   = 'root@192.168.137.216'
+
+  0) 只读核对（车端）
+  -------------------
+   ssh -p 2222 -i $KEY $T 'id -u; uname -m; cat /etc/customer-version; df -h /var'
+   # 期望 0 / x86_64 / 2026.26.200.11
+
+   B=/var/car-menu/carplay-v5
+   sha256sum "$B/exec/carplay-wait"   # 期望 001725f3…（8.4 启动器）
+   sha256sum "$B/exec/carplay-d"      # 期望 49b7ab96…(8.2) 或 d6bb6742…(8.2.1)
+   "$B/exec/carplay-d" --version      # 期望 1.0.2+qca.8.2 或 1.0.2+qca.8.2.1
+
+  1) 上传（PC 端，scp -O，端口 2222）
+  -----------------------------------
+   scp -O -P 2222 -i $KEY -r .\carplay-8.5 "${T}:/var/car-menu/"
+   ssh -p 2222 -i $KEY $T
+
+  2) 升级（车端 root）
+  --------------------
+   bash /var/car-menu/carplay-8.5/install.sh
+   # 成功: CarPlay 8.5 installed. Close and reopen the app, then tap Start CarPlay.
+   # 出现 armed 属正常（程序在等应用打开）
+   # 若报错，保留第一条报错；不要改 SHA256SUMS
+
+  3) 检查
+  -------
+   /sbin/sv status /var/car-menu/carplay-v5/exec/carplay-app
+   nsenter --net=/var/run/netns/chromium curl -q --noproxy '*' -fsS -m 3 \
+     http://127.0.0.1:49530/api/status | \
+     jq -c '{launcher,version,phase,last,ready:.mfi.ready,channel:.wifi_channel,frames:.video.frames_total,events:[.events[]?[1]]}'
+   # 期望 launcher:"8.5"  version:"1.0.2+qca.8.5"
+   # 页面右上角应为「连接日志 · 8.5」
+   # 若页面仍显示旧版：完全退出 WebApp 后再进入（只收起抽屉可能保留旧页面）
+
+  4) 回退到 8.4
+  -------------
+   bash /var/car-menu/carplay-8.5/install.sh rollback
+   # 只停本次运行：
+   bash /var/car-menu/carplay-v5/stop.sh
+
+  5) 8.5 改了什么
+  ---------------
+   · 热点已出现但手机未加入：不再退回 PASSIVE，改记 BT_RECOVERING 重试并
+     继续主动 iAP2 引导；QCA 建热点失败/蓝牙引导未就绪按 4/8/16/30 秒退避
+   · 手动「重新连接」走同一轮询器串行处理；正常播放中拒绝重连
+   · 独立 AP 自建 wlan1 加临时 ifalias 标记，重启核实归属后重建
+   · 网页区分本机 WebSocket 断线与 iPhone 无线会话中断
+   · 页面曾就绪且待命器返回 exited 时会自动再启动一次（不循环）
+   · 启动 URL 改为 ?v=8.5（两份 config 都改），避免旧页面缓存
+
+ 8.5 包 SHA256SUMS
+ -----------------
+  start.sh                019ea75b92d727408ed0c583d6e8184d3e9c605f5c4d1708dcf3e01827b2e691
+  check.sh                d0fe5f48510cbc307c73ddd7e035a29283b859b80ee23d3f8de334801fd13e81
+  exec/carplay-app/run    a6d2e54552f0210068857d6d249309405c468b82d4ae4b0d9ac5b9591d6b4fd6
+  exec/carplay-wait       1947219bdbbfbf6fc6321db7d5a93fe9c27ed73d34fdc194fe45420822d40f21
+  exec/carplay-d          64806c7dbc4b78ad4da0890f61b74b841913c1bfaf90ac20627d3685401bc00e
+  web/http/index.html     a28b685fa7b3dcd1f1e0e71f3fe986eb834f5b7e3f076e9871c632e30591be92

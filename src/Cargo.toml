@@ -1,0 +1,18 @@
+[package]
+name = "carplay-wait"
+version = "8.5.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "carplay-wait"
+path = "main.rs"
+
+[dependencies]
+httparse = "=1.10.1"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true
+lto = "thin"

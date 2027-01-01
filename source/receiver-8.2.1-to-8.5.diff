@@ -1,0 +1,315 @@
+--- a/carplay-d/src/main.rs
++++ b/carplay-d/src/main.rs
+@@ -66,7 +66,7 @@
+ use crate::selftest::{LiveSelfTest, run_cli_selftest};
+ use crate::upstream_relay::{UpstreamRelay, UpstreamRelayStatus};
+ 
+-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"),"+qca.8.2.1");
++const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"),"+qca.8.5");
+ const CARPLAY_PORT: u16 = 49530;
+ const DATA_DIR: &str = "/opt/games/var/Plugin.carplay.native";
+ const SVC_RUN_DIR: &str = "/run/appstore/services/carplay.native";
+@@ -222,6 +222,7 @@
+     prefs: RwLock<CarPlayPrefs>,
+     vehicle: bool,
+     vehicle_alias: RwLock<Option<String>>,
++    vehicle_retry: AtomicBool,
+     vehicle_wifi: RwLock<Option<(String,WifiConfig,u8)>>,
+     mfi: Arc<MfiStore>,
+     sink: Arc<WebCodecsMediaSink>,
+@@ -519,6 +520,11 @@
+                         let lg_weak = st_weak_log.clone();
+                         let diag: cars_core::Diag = Arc::new(move |m| {
+                             if let Some(s) = lg_weak.upgrade() {
++                                // DesktopParts::control owns the Bluetooth bootstrap progress hook.
++                                if m=="iap2 identification accepted" {s.event("IAP2_MFI_AUTH");}
++                                else if m=="iap2 authentication accepted" {s.event("IAP_WAIT");}
++                                else if m.starts_with("iap2 tx=0x5703") {s.event("WIFI_SENT");}
++                                else if m.starts_with("iap2 tx=0x4301") {s.event("IAP_START");}
+                                 s.log(format!("[无线] {m}"));
+                             }
+                         });
+@@ -575,14 +581,15 @@
+                 }));
+                 let cabin = self.sink.cabin.clone();
+                 wb.set_new_location(Arc::new(move || Some(position::Provider::new(cabin.clone()))));
++                if self.vehicle { self.event("BT_READY"); }
+                 wb.start();
+                 sup.wireless = Some(wb);
+                 self.log("Step 2 无线 CarPlay 引擎已启动 (iAP2 + mDNS + AirPlay :7000)");
++            } else if self.vehicle {
++                self.set_phase("VEHICLE_AP","热点已就绪，等待蓝牙服务恢复…");
++                self.event("BT_RECOVERING");
++                self.log("Vehicle Wi-Fi: BlueZ not ready; retry active iAP2 bootstrap");
+             } else if let Some(wlan_ip) = probe.wlan_ip.as_deref().and_then(|s| s.parse::<IpAddr>().ok()) {
+-                if self.vehicle {
+-                    self.event("PASSIVE");
+-                    self.log("Vehicle Wi-Fi: passive listener only, iAP2 not started; check BlueZ system bus");
+-                }
+                 // 2B: Same-LAN / iPhone Personal Hotspot passive AirPlay :7000 + mDNS responder
+                 if let Ok(mut air_play) = CarPlayConfig::air_play(&cfg) {
+                     air_play.disable_audio_output = prefs.tesla_bt_audio_bypass;
+@@ -693,7 +700,9 @@
+ 
+     fn on_debug_log(&self, message: &str) {
+         if let Some(st) = self.state.upgrade() {
+-            if message.starts_with("iAP2 Bluetooth control ended TIMED_OUT") {
++            if message.starts_with("wireless startup generation=") && message.contains(" first TCP atNs=") {
++                st.event("AIRPLAY_TCP");
++            } else if message.starts_with("iAP2 Bluetooth control ended TIMED_OUT") {
+                 st.event("BT_CONTROL_TIMEOUT");
+             } else if message.starts_with("airplay control closing reason=peer EOF") {
+                 st.event("PEER_EOF");
+@@ -1013,8 +1022,13 @@
+             if *st.connected_transport.read() != "none" {
+                 return Json(serde_json::json!({"ok":false}));
+             }
+-            *st.vehicle_wifi.write()=None;
+-            st.restart_supervisors();
++            if st.vehicle {
++                // Serialize manual requests with the Wi-Fi poller and keep a healthy AP.
++                st.event("AP_MANUAL");
++                st.vehicle_retry.store(true,Ordering::Release);
++            } else {
++                st.restart_supervisors();
++            }
+         }
+         "keyframe" => {
+             st.sink.request_keyframe();
+@@ -1383,6 +1397,7 @@
+         prefs: RwLock::new(prefs),
+         vehicle: true,
+         vehicle_alias: RwLock::new(None),
++        vehicle_retry: AtomicBool::new(false),
+         vehicle_wifi: RwLock::new(None),
+         mfi: mfi.clone(),
+         sink: WebCodecsMediaSink::new(),
+--- a/carplay-d/src/vehicle_sap.rs
++++ b/carplay-d/src/vehicle_sap.rs
+@@ -182,14 +182,17 @@
+     }
+ }
+ 
+-async fn connected(st:&AppState)->Option<String> {
+-    let Ok((alias,devices))=st.bt.list_devices().await else { st.event("BT_ERROR");return None; };
++// A temporarily unavailable system bus is not a disconnected phone.
++async fn connected(st:&AppState)->Result<Option<String>,()> {
++    let Ok(Ok((alias,devices)))=timeout(Duration::from_secs(4),st.bt.list_devices()).await else {
++        st.event("BT_ERROR");return Err(());
++    };
+     *st.vehicle_alias.write()=alias;
+     let preferred=st.prefs.read().iphone_bt_mac.clone();
+     let mut matches=devices.into_iter().filter(|d|d.connected && d.paired && d.iap2 &&
+         (preferred.is_empty() || d.address.eq_ignore_ascii_case(&preferred)));
+-    let first=matches.next()?;
+-    matches.next().is_none().then_some(first.address)
++    let first=matches.next();
++    Ok(first.filter(|_|matches.next().is_none()).map(|d|d.address))
+ }
+ 
+ pub async fn follow(st:Arc<AppState>)->io::Result<()> {
+@@ -198,26 +201,34 @@
+     let mut requested=false;
+     let mut refresh=tokio::time::Instant::now();
+     let mut unavailable=0u8;
++    let mut delay=4u64;
++    let mut recovering=false;
+     let mut next=tokio::time::Instant::now();
+     loop {
+         sleep(Duration::from_secs(2)).await;
+         if !st.mfi.status().ready || st.prefs.read().mode!="wireless" {continue;}
+-        let phone=connected(&st).await;
++        let Ok(phone)=connected(&st).await else {continue;};
+         if phone!=last {
+             last=phone.clone();
++            delay=4;
++            unavailable=0;
+             next=tokio::time::Instant::now();
++            refresh=next;
+             continue;
+         }
+         let (current,present)=st.vehicle_wifi.read().as_ref().map(|(a,w,_)| {
+             let present=w.interface.as_ref().is_some_and(|n|std::path::Path::new("/sys/class/net").join(n).exists());
+             (Some(a.clone()),present)
+         }).unwrap_or((None,false));
++        let manual=st.vehicle_retry.swap(false,std::sync::atomic::Ordering::AcqRel);
+         if *st.connected_transport.read() != "none" {continue;}
++        if manual {delay=4;next=tokio::time::Instant::now();refresh=next;}
+         if direct() && requested && phone.is_none() {
+             socket.write_u8(2).await?;
+             requested=false;
+         }
+         if current.is_some() && (current!=phone || !present) {
++            if !present {st.event("AP_STALE");recovering=true;}
+             *st.vehicle_wifi.write()=None;
+             st.restart_supervisors();
+             continue;
+@@ -232,8 +243,11 @@
+         if current.is_some() && now < refresh {continue;}
+         refresh=now+Duration::from_secs(10);
+         let enable=current.is_none() && now>=next;
+-        if enable {next=now+Duration::from_secs(45);}
+         if current.is_none() {st.set_phase("VEHICLE_AP","正在开启车载热点…");}
++        if enable {
++            st.event(if recovering {"AP_RETRY"} else {"AP_CHECK"});
++            next=now+Duration::from_secs(if direct(){delay}else{45});
++        } else if current.is_none() && direct() {continue;}
+         requested |= enable;
+         socket.write_u8(enable as u8).await?;
+         let size=socket.read_u16().await? as usize;
+@@ -244,10 +258,17 @@
+             serde_json::from_slice(&data)?
+         } else { (serde_json::from_slice(&data)?,"native") };
+         let Some((ssid,passphrase,channel,interface))=profile else {
+-            if enable {st.event("AP_PENDING");}
++            if enable || current.is_some() {
++                st.event(match policy {"busy"=>"AP_BUSY","invalid"=>"AP_INVALID","stale"=>"AP_STALE",_=>"AP_PENDING"});
++                recovering=true;
++                if enable {
++                    next=tokio::time::Instant::now()+Duration::from_secs(if direct(){delay}else{45});
++                    delay=(delay*2).min(30);
++                }
++            }
+             if current.is_some() && *st.connected_transport.read()=="none" {
+                 unavailable+=1;
+-                if unavailable>=2 {
++                if manual || unavailable>=2 {
+                     *st.vehicle_wifi.write()=None;
+                     st.restart_supervisors();
+                     unavailable=0;
+@@ -256,12 +277,25 @@
+             continue;
+         };
+         unavailable=0;
+-        if connected(&st).await.as_ref()!=Some(&address) {continue;}
++        match connected(&st).await {
++            Ok(Some(verified)) if verified==address => {},
++            Err(()) if manual => {
++                // A transient probe error must not consume a click on an unchanged AP.
++                st.vehicle_retry.store(true,std::sync::atomic::Ordering::Release);
++                continue;
++            }
++            _ => continue,
++        }
+         let wifi=WifiConfig{ssid,passphrase,security:Iap2WirelessSecurity::WpaWpa2,interface:Some(interface.clone())};
+         let fresh=(address,wifi,channel);
+-        if *st.connected_transport.read()!="none" || st.vehicle_wifi.read().as_ref()==Some(&fresh) {continue;}
++        let same=st.vehicle_wifi.read().as_ref()==Some(&fresh);
++        if *st.connected_transport.read()!="none" || (same && !manual && st.supervisors.lock().wireless.is_some()) {continue;}
++        if !same {delay=4;}
+         *st.vehicle_wifi.write()=Some(fresh);
++        if recovering || policy.starts_with("restored:") {st.event("AP_RESTORED");recovering=false;}
+         st.event("AP_READY");
++        if direct(){st.event("AP_DHCP");}
++        let policy=policy.strip_prefix("restored:").unwrap_or(policy);
+         match policy {
+             "follow" => st.event("AP_FOLLOW"),
+             "no5" => st.event("AP_NO5"),
+@@ -272,5 +306,9 @@
+         }
+         eprintln!("Vehicle Wi-Fi: hotspot verified on {interface}, channel {channel}; starting wireless session");
+         st.restart_supervisors();
++        if st.supervisors.lock().wireless.is_none() {
++            refresh=tokio::time::Instant::now()+Duration::from_secs(delay);
++            delay=(delay*2).min(30);
++        } else {delay=4;}
+     }
+ }
+--- a/carplay-d/src/vehicle_sap/standalone.rs
++++ b/carplay-d/src/vehicle_sap/standalone.rs
+@@ -89,6 +89,25 @@
+ fn index()->Option<u32>{std::fs::read_to_string("/sys/class/net/wlan1/ifindex").ok()?.trim().parse().ok()}
+ impl Ap {
+     fn owns(&self)->bool{self.index.is_some() && self.index==index()}
++    // ifalias belongs to this link's lifetime, not to a reusable name or a file
++    // in /var. Never reclaim an untagged, renamed, or repurposed access point.
++    async fn reclaim(&mut self,c:&Connection)->Result<()> {
++        let id=index().context("no previous link")?;
++        let marker=std::fs::read_to_string("/sys/class/net/wlan1/ifalias")?;
++        let name=marker.trim().strip_prefix(&format!("carplay-d:{id}:")).context("foreign link")?;
++        ensure!(name.strip_prefix("CarPlay-").is_some_and(|s|s.len()==8 && s.bytes().all(|b|b.is_ascii_hexdigit())),"foreign label");
++        let dump=cmd(IW,&["dev"]).await?;
++        ensure!(matches!(local_sap::inspect(&dump,name),local_sap::State::Ready(NIC,_)),"AP identity changed");
++        let mgr=Proxy::new(c,W,ROOT,W).await?;
++        let path:OwnedObjectPath=mgr.call("GetInterface",&(NIC,)).await?;
++        ensure!(index()==Some(id),"link changed");
++        self.index=Some(id);
++        self.iface=Some(path);
++        self.stop(c).await;
++        ensure!(index().is_none(),"AP still present");
++        eprintln!("Vehicle Wi-Fi: released orphaned CarPlay AP");
++        Ok(())
++    }
+     async fn start(&mut self,c:&Connection)->Result<&'static str>{
+         ensure!(!Path::new("/sys/class/net/wlan1").exists(),"wlan1 occupied");
+         for scope in ["root","match"]{
+@@ -118,6 +137,10 @@
+         cmd(IW,&["dev","wlan0","interface","add",NIC,"type","__ap"]).await?;
+         self.index=index();
+         ensure!(self.owns(),"new AP interface disappeared");
++        let tag=format!("carplay-d:{}:{name}",self.index.unwrap());
++        if cmd(IP,&["link","set","dev",NIC,"alias",&tag]).await.is_err() {
++            eprintln!("Vehicle Wi-Fi: interface ownership tag unavailable; orphan recovery disabled");
++        }
+         let opts=HashMap::from([("Ifname",Value::from(NIC)),("Driver",Value::from("nl80211"))]);
+         let path:OwnedObjectPath=mgr.call("CreateInterface",&(opts,)).await.context("CreateInterface")?;
+         self.iface=Some(path.clone());
+@@ -157,7 +180,10 @@
+         if let Some(mut child)=self.lease.take(){let _=child.kill().await;}
+         if self.owns() {
+             if let Some(path)=self.iface.take(){
+-                if let Ok(mgr)=Proxy::new(c,W,ROOT,W).await{
++                // A restarted supplicant may have reused the old object path for wlan0.
++                if let Ok(mgr)=Proxy::new(c,W,ROOT,W).await
++                    && let Ok(actual)=mgr.call::<_,_,OwnedObjectPath>("GetInterface",&(NIC,)).await
++                    && actual==path && self.owns() {
+                     let r:zbus::Result<()>=mgr.call("RemoveInterface",&(path,)).await;
+                     if r.is_err(){eprintln!("Vehicle Wi-Fi: RemoveInterface failed");}
+                 }
+@@ -172,8 +198,11 @@
+ pub(super) async fn serve()->io::Result<()> {
+     let mut socket=channel()?;
+     let c=Connection::system().await.map_err(io::Error::other)?;
++    // One owner per network namespace, automatically released on process death.
++    use std::os::{linux::net::SocketAddrExt,unix::net::{SocketAddr,UnixDatagram}};
++    let _owner=UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(b"carplay-d.qca.wlan1")?)?;
+     let mut ap=Ap::default();
+-    let mut selection="";
++    let mut selection=String::new();
+     eprintln!("Vehicle Wi-Fi backend: QCA / wpa_supplicant standalone");
+     let result:io::Result<()>=async {
+         loop {
+@@ -181,19 +210,27 @@
+             if request>2{return Err(io::ErrorKind::InvalidInput.into());}
+             if request==2 { ap.stop(&c).await;continue; }
+             if request==1 && ap.index.is_none() {
+-                match ap.start(&c).await {
+-                    Ok(policy) => selection=policy,
+-                    Err(e) => {
+-                        eprintln!("Vehicle Wi-Fi: AP setup failed: {e}");
+-                        ap.stop(&c).await;
++                let previous=index().is_some();
++                if previous && ap.reclaim(&c).await.is_err() {
++                    selection="busy".into();
++                    eprintln!("Vehicle Wi-Fi: wlan1 busy; no verified orphan");
++                } else {
++                    match ap.start(&c).await {
++                        Ok(policy) => selection=if previous {format!("restored:{policy}")} else {policy.into()},
++                        Err(e) => {
++                            selection="invalid".into();
++                            eprintln!("Vehicle Wi-Fi: AP setup failed: {e}");
++                            ap.stop(&c).await;
++                        }
+                     }
+                 }
+             }
+             if ap.wifi.is_some() && let Err(e)=ap.ready(&c).await {
++                selection="stale".into();
+                 eprintln!("Vehicle Wi-Fi: AP not ready: {e}");
+                 ap.stop(&c).await;
+             }
+-            let data=serde_json::to_vec(&(&ap.wifi,selection))?;
++            let data=serde_json::to_vec(&(&ap.wifi,&selection))?;
+             socket.write_u16(data.len() as u16).await?;
+             socket.write_all(&data).await?;
+         }

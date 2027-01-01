@@ -1,0 +1,4 @@
+#!/bin/bash
+# Dedicated foreground service. The original web server owns the profile pointer.
+cd / || exit 1
+exec /var/car-menu/carplay-v5/exec/carplay-wait --watch

@@ -1,143 +1,84 @@
-# CarPlay v8.2.1 QCA for Tesla INFOZ (2026.26.200.11)
+# CarPlay v8.5 QCA for Tesla INFOZ (2026.26.200.11)
 
 Tesla Model 3 MCU（INFOZ 2026.26.200.11）上的
-QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.2.1），`/var` 布局 + bind，不改只读根分区。
+QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.5），`/var` 布局 + bind，不改只读根分区。
 
-## 优化项目
+## 8.4 → 8.5 改动
 
-| 优化项目 | 实现效果 |
-|---|---|
-| 原车应用集成 | 原生应用抽屉入口，支持 Dock 栏快捷启动 |
-| 无线自动连接 | 首次配对后自动连接，无需开启 iPhone 热点 |
-| 原车蓝牙复用 | 无需额外蓝牙适配器或外接盒子 |
-| 5 GHz Wi-Fi 优先 | 优先使用高速无线连接，支持自动回退 |
-| 60 FPS 支持 | 优先硬件解码，提升地图滑动和动画流畅度 |
-| 动态分辨率 | 支持小窗、全屏动态适配，充分利用屏幕空间 |
-| 低延迟触控 | 优化触控采样、事件传输和画面响应，支持多点触控 |
-| 音频支持 | 支持音乐、导航播报及自动降低背景音乐音量 |
-| 麦克风接入 | 支持 Siri 语音交互及通话音频上行 |
-| 车辆定位 | 支持向 iPhone 提供原车 GPS 定位数据 |
-| 自动重连 | 优化蓝牙断连、会话超时及异常恢复机制 |
-| 原车风格界面 | 简洁的连接引导，支持日夜模式切换 |
-| 运行状态监控 | 实时查看连接状态、帧率、网络及异常信息 |
-| 原车声道（8.2） | 识别原厂 audiod 路由，复用通往车内 SINK_CABIN 的 mediaserver；无可用路由时申请并核实归属 |
-| 原车音乐暂停（8.2） | 检测到原车音乐正在播放时尝试一次原厂暂停，确认暂停或停止后再接入；不循环暂停 |
+从 8.4 升级：WebApp 启动 URL 改为 `?v=8.5`，接收端更新为 `1.0.2+qca.8.5`。
+
+- **热点已出现但手机未加入**：`AppState::restart_supervisors` 在车机模式下改记为
+  `BT_RECOVERING` 重试并继续主动 iAP2 引导；不再仅凭热点参数相同就跳过。
+  QCA 建热点失败或蓝牙引导未就绪时按 4/8/16/30 秒退避。
+- **手动重连**：`api_control` 把手动 restart 请求交给同一个轮询器串行处理；
+  正常播放中拒绝重连，点一次即可，无需重启系统服务。
+- **独立 AP 归属**：自建 `wlan1` 带临时 `ifalias` 标记；重启时核实接口索引、
+  标记、热点身份与 supplicant 对象后释放遗留自有接口并重新建网，不落盘原密码。
+  旧版热点无标记/驱动不支持/身份不明时不强制清理（记 `AP_BUSY`）。
+- **网页**：区分本机 WebSocket 断线与 iPhone 无线会话中断；前台发现待命器返回
+  `exited` 时，若本页由用户启动且曾进入就绪状态，额外尝试启动一次（不循环）。
+  手动“重新连接”沿用 `/api/control` 的 restart 请求，限制连续点击。
+  页面保留最近 80 条日志，接收端返回近期 32 个事件。
+- 详见 `CHANGES.txt`、`tests/reconnect.log`、`tests/airlink.log`。
 
 ## 目录
 
-- `README-v8.1-qca-full.md` — 从 0 开始的逐行安装/升级/回退操作（8.2 只需替换 `carplay-d`）
-- `carplay-d` — 接收端（`1.0.2+qca.8.2.1`）
-- `start.sh` / `stop.sh` / `check.sh` / `bt-type`
-- `web/` — `http/index.html`、`config`、`webapp.json`、`websocket.json`、`icon.png`
-- `firewall.d/carplay.iptables` — 应用网络策略（WLAN1 上 TCP 7000/7011/7012、
+- `README.txt` — 8.4 → 8.5 升级/回退/排查（用户向）
+- `install.sh` — 升级安装器（支持 `install` / `rollback`，含 `before-85` 备份与校验）
+- `exec/carplay-d` — 接收端（`1.0.2+qca.8.5`，SHA `64806c7d…`）
+- `exec/carplay-wait` — 待命器（`1947219b…`）
+- `exec/carplay-app/run`、`start.sh`、`check.sh`、`stop.sh`
+- `web/http/index.html` — 网页（`a28b685f…`）
+- `src/` — 8.5 改动的 Rust 源（`main.rs`、`gate.rs`、`Cargo.toml/lock`）
+- `source/cars-build.tar.gz`、`source/receiver-8.2.1-to-8.5.diff`、`source/build.txt`
+- `tests/` — 台架日志（`airlink.log`、`reconnect.log`、`web.log`、`upgrade.log`）
+- `firewall.d/carplay.iptables` — 应用网络策略（WLAN1 的 TCP 7000/7011/7012、
   UDP 音频 7020:7027、语音上行 7028:7029、DHCP 67/68）
-- `source/` — 构建源码与 v8.2-vs-v8.1 diff、`tests/`
-- `SHA256SUMS` — 全部文件校验（`sha256sum -c SHA256SUMS`）
+- `SHA256SUMS` — 包内核心文件校验（`sha256sum -c SHA256SUMS`）
 
-## 关键校验值
+## 关键校验值（8.5）
 
 | 文件 | SHA-256 |
 |---|---|
-| `carplay-d` | `d6bb674234ed64559eae970eabd56e13d161c92297e32845581d363c573d6c2f` |
-| `web/http/index.html` | `1047f88cad959f8de476317633b7bb99231ceedc50effb3caac7df91f962ff40` |
-| `web/webapp.json` | `01c290cea0c085b0daa817b0e767b3398e3fd24aca630dbf332c84fc86d514cf` |
-| `firewall.d/carplay.iptables` | `74c8bee672a8f1933596d19a5abf1dbe0e4c85230a2177657add1c90ecbeb1c7` |
-| `start.sh` | `410866a5a3117c62760268fbc995048fe8dc200eddbc522850c198e07cca607e` |
-
-## 8.2 → 8.2.1 改动（音乐无声修复）
-
-只有 `carplay-d` 变化（35,099,368 B）。其余文件、脚本、配对、偏好、MFi 身份沿用 8.2。
-
-- **根因**：原厂 `audiod` 预开了 `ringTone` 和 `emergency`（`persist=0`）两条常驻记录，8.2 把
-  `enabled` 当作「正在播放」，提前停止申请路由，结果 `cabin.media_route` 卡在 `busy`——
-  解码块在走但没有声音。
-- **修法**：只对「属主为 `audiod`、`persist=0`、PCM 与流同名、角色精确匹配」的这两条常驻
-  记录做例外处理；接收端**不关闭、不改写**它们。保留通话与其他音源保护；补查 `ROLE_ECALL`
-  与同一份 stream-dump 末尾的 `call_active` / `ecall_active` / `soc_call_active`；原车状态
-  返回无效时允许下次查询再判断；已发出的暂停不重发。
-- **可观测**：新增 `media_blocks_written` 计数（写入 `aplay` 输入管道的整块音乐 PCM 数），
-  用来判断到底有没有输出。
-- 实车操作见 `docs/CarPlay-8.2.1-实车操作.txt`。
-
-## 8.1 → 8.2 改动
-
-只有 `carplay-d` 变化（35,097,424 B）。以下全部沿用 8.1：`start.sh` / `check.sh` /
-`stop.sh` / `bt-type` / `web/*` / `firewall.d/*`。仓库内 `web/webapp.json` 的
-`allowInDrive` 已设为 `true`（行车时也可打开 CarPlay）。
-
-- **原车声道**：从非静音媒体采样开始，核对原厂 `audiod` 的 stream-dump（stream、owner、
-  pcm、enabled、sink、role）。优先复用通往 `SINK_CABIN` 的 mediaserver；没有可用路由且
-  状态允许时，用带本次进程号的所有者申请，收到应答后重新读取并核实。提示流单独走
-  `plug:app_out_announcement`。另有音乐暂停确认、播放期间复查和退出清理。
-- **与其它音源配合**：识别到原车媒体管理器 / a2dp / chromium-app 的车内路由时，通过私有
-  本地通道读取 `GUI_phoneCallActive` 与 `GUI_mediaPlaybackStatus`（`GUIPlaybackStatusNameMap`
-  0 Stopped / 1 Playing / 2 Paused），GPS 通道与媒体状态分开。检测到其他音乐在播放时只
-  尝试**一次**原厂 `pauseMedia()`；约 160ms 后随下一个有效音频块首次复查，此后约每秒复查。
-  原厂音乐确认暂停或停止后继续申请/复用；仍在播放则等待，绝不循环暂停。
-- **释放与回退**：多条流共用一份路由；全部停止、持续静音或无块约 2 秒、页面关闭、断线、
-  停服务时按使用情况释放；释放前核对归属，只释放自己申请的 mediaserver；复用的流不释放。
-
-**测试**：打开右上角「日志」并开启「原车声道」，在 iPhone CarPlay 播放音乐。先让 QQ 音乐 /
-蓝牙音乐播放，再从 CarPlay 播放一首歌，观察原车音乐是否被暂停一次、CarPlay 是否出声。
-播放中切回音乐源，接收端下次检查会让出路由。重新请求可暂停 CarPlay 音乐超过 2 秒再播放。
-
-**查看状态**：
-
-```bash
-nsenter --net=/var/run/netns/chromium curl -fsS --max-time 3 \
-  http://127.0.0.1:49530/api/status | jq '{version,phase,audio,cabin}'
-grep -a 'CarPlay media route' /var/log/carplay/current | tail -n 15
-```
-
-`cabin.media_route`：`idle` / `pausing` / `owned` / `shared` / `music_active` /
-`call` / `busy` / `focus_unavailable` / `unavailable` / `release_failed`。
+| `exec/carplay-d` | `64806c7dbc4b78ad4da0890f61b74b841913c1bfaf90ac20627d3685401bc00e` |
+| `exec/carplay-wait` | `1947219bdbbfbf6fc6321db7d5a93fe9c27ed73d34fdc194fe45420822d40f21` |
+| `exec/carplay-app/run` | `a6d2e54552f0210068857d6d249309405c468b82d4ae4b0d9ac5b9591d6b4fd6` |
+| `start.sh` | `019ea75b92d727408ed0c583d6e8184d3e9c605f5c4d1708dcf3e01827b2e691` |
+| `check.sh` | `d0fe5f48510cbc307c73ddd7e035a29283b859b80ee23d3f8de334801fd13e81` |
+| `web/http/index.html` | `a28b685fa7b3dcd1f1e0e71f3fe986eb834f5b7e3f076e9871c632e30591be92` |
 
 ## 安装摘要
 
-完整步骤见 `README-v8.1-qca-full.md`；简要：
+1. 驻车时彻底关闭旧 CarPlay 页面。
+2. PC 上传：`scp -O -P 2222 -i $KEY -r .\carplay-8.5 "${T}:/var/car-menu/"`
+3. 车端：`bash /var/car-menu/carplay-8.5/install.sh`
+   看到 `CarPlay 8.5 installed. Close and reopen the app, then tap Start CarPlay.`
+4. 检查：`/sbin/sv status /var/car-menu/carplay-v5/exec/carplay-app` 与
+   `http://127.0.0.1:49530/api/status`（期望 `version=1.0.2+qca.8.5`）。
+5. 回退：`bash /var/car-menu/carplay-8.5/install.sh rollback`
+   （保留 `/var/car-menu/carplay-v5/run/before-85`）。
 
-1. 解压到 PC，改占位符 `<解压目录>`、`<你的SSH私钥路径>`、`<车机IP>`。
-2. 上传 `carplay-d`、脚本、`web/*`、`firewall.d/carplay.iptables` 到车机
-   `/var/car-menu/stage-v81/`（8.2 只需上传 `carplay-d` 到 `/var/car-menu/stage-v82/`）。
-3. 车机 `bash /var/car-menu/carplay-v5/stop.sh` → 替换
-   `$B/carplay-d`、`$B/exec/carplay-d`、`$B/start.sh`/`check.sh`/`stop.sh`、
-   `$B/web-apps-merged/carplay.native/http/index.html`、`webapp.json`（保持
-   `allowInDrive: true`）→ 补 iptables（TCP 7000/7011/7012、音频 7020:7027、
-   语音上行 7028:7029、DHCP 67/68）→ `bash /var/car-menu/carplay-v5/start.sh`。
-4. 重启 QtCar 后在应用抽屉打开 CarPlay；右上角「日志」可开麦克风/定位/原车声道。
+安装器会核对 8.4 前置（`carplay-wait` = `001725f3…`、`carplay-d` 为 8.2 `49b7ab96…`
+或 8.2.1 `d6bb6742…`），备份到 `run/before-85`（含 `ORIGINALS`），
+更新两份 config 的 `CHROMIUM_CONFIG_STARTING_URL` 到 `?v=8.5`，并重写
+`start.sh`/`check.sh`/`carplay-app/run`/`carplay-wait`/两个 `index.html`。
+备份约需 35 MB，建议预留 100 MB；不要修改 `SHA256SUMS` 或把执行文件改为 `bt` 所有。
 
-### MFi 身份（不随仓库分发）
+## 历史版本
 
-`identity.pk8` 与 `certificate.p7b` 是设备级 MFi 身份（含私钥），需自备并放到
-`/var/car-menu/carplay-d/data/offline-mfi/`（`bt:bt` 0600）。详见
-`README-v8.1-qca-full.md` 的「MFi 身份」一节。
-
-## 回退 / 清理
-
-卸载 `exec`、`/usr/tesla/UI/assets/web-apps`、`/etc/sandbox.d/vars`、
-`/usr/bin/bt-type` 的 bind、删除 `/var/car-menu/carplay-v5`、
-`/var/car-menu/carplay-d`、`/var/log/carplay`、恢复 iptables 规则，重启车机
-即回到原厂状态（全部改动都在 `/var` 布局，未写只读根分区）。
+- 8.2.1（音乐无声修复，`d6bb6742…`，35,099,368 B）见提交 `727ddac` 与
+  `docs/CarPlay-8.2.1-实车操作.txt`。
+- 8.2（原车声道/原车音乐暂停）见 `README-v8.2-qca-user.md`。
+- 8.1 起全量安装见 `README-v8.1-qca-full.md`。
 
 ## 说明
 
-- 仅适用于 2026.26.200.11 INFOZ x86_64、前排蓝牙 BTQC6595（无 TCU）实车。
-- 原厂 `/usr` 只读、`/var` noexec：脚本必须以 `bash ...` 调用，`carplay-d`
-  经 `/var/car-menu/carplay-v5/exec` 的 `bind + remount,bind,exec` 运行。
-- 日志目录为 `/var/log/carplay`（原厂 AppArmor 只放行此路径给 log 用户）。
-- `web/webapp.json` 的 `allowInDrive` 已设为 `true`（官方包为 `false`）。
+- 仅适用于 2026.26.200.11 INFOZ x86_64、前置蓝牙 BTQC6595（无 TCU）实车。
+- 原厂 `/usr` 只读、`/var` noexec；`carplay-d` 经 `/var` 的 `bind + remount,bind,exec` 运行。
 - 不提供任何服务端、第三方固件修改或联网功能；仅做本地无线 CarPlay 接收。
-
-## 视频演示
-
-**地图滑动（低延迟触控）**
-
-![CarPlay 地图滑动](docs/carplay-01-scroll.gif)
-
-**小窗 / 全屏切换（动态分辨率）**
-
-![CarPlay 大小屏切换](docs/carplay-02-window.gif)
+- 8.5 包不含个人身份文件（`identity.pk8` / `certificate.p7b` 需自备并放
+  `/var/car-menu/carplay-d/data/offline-mfi/`）。
 
 ## 合作者
 
-感谢合作者 佳昊 的贡献。
+感谢合作者 仲昊 的贡献。

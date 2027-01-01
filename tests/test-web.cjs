@@ -3,35 +3,124 @@
 const html=require('node:fs').readFileSync(require('node:path').join(__dirname,'../web/http/index.html'),'utf8');
 const code=html.split('<script>')[1].split('</script>')[0];
 new Function(code); // parse the full entry point
-const cut=code.indexOf('const palette=');
-if(cut<0)throw Error('Missing app entry point');
-const resizeCode=code.slice(code.indexOf('function resized(){'),code.indexOf('connect();poll();bridge();'));
+const cut=code.lastIndexOf('})();');
+if(cut<0||!code.includes('(() => {'))throw Error('Missing app entry point');
+const app=code.slice(0,cut).replace('(() => {','return (async () => {');
 const fixture=String.raw`
 const assert = require('node:assert/strict');
 const sent=[],raf=[],draws=[],els={};
 let stamp=10;
 global.performance={now:()=>stamp};
-const windowEvents={}, timers=new Map();let timerId=0,observer;
+const windowEvents={},docEvents={},timers=new Map();let timerId=0,observer;
+global.matchMedia=()=>({matches:false,addEventListener(){}});
 global.addEventListener=(n,handler)=>{windowEvents[n]=handler;};
 global.ResizeObserver=class{constructor(f){observer=f} observe(el){assert(el===document.getElementById('cp-canvas'))}};
 const setTimeout=(f,delay)=>{timers.set(++timerId,{f,delay});return timerId;};
 const clearTimeout=(id)=>timers.delete(id);
-global.WebSocket={OPEN:1};
+const sockets=[],calls=[],replies=[];
+global.WebSocket=class {
+  static OPEN=1;
+  constructor(url){this.url=url;this.readyState=0;sockets.push(this);}
+  send(msg){assert.equal(this.readyState,1);sent.push(JSON.parse(msg));}
+  open(){this.readyState=1;this.onopen?.();}
+  close(){this.readyState=3;this.onclose?.();}
+};
+global.fetch=async(url,options)=>{
+  calls.push({url,...options});
+  const data=replies.shift();
+  if(!data)throw TypeError('offline');
+  return {ok:true,json:async()=>data};
+};
 const element=()=>({hidden:true,children:[{lastChild:{textContent:''}}],dataset:{},style:{},setAttribute(){},addEventListener(){},classList:{toggle(){}},replaceChildren(){},append(){},getContext(){return {drawImage(f,...args){draws.push(args);}};}});
-global.document={getElementById(id){return els[id]??=element()},createElement:element,addEventListener(){},documentElement:element()};
+for(const [,tag,id,content] of html.matchAll(/(<[^>]*\bid="([^"]+)"[^>]*>)([^<]*)/g)){
+  els[id]={...element(),hidden:/\bhidden\b/.test(tag),disabled:/\bdisabled\b/.test(tag),textContent:content};
+}
+els.guide.children=Array.from(html.matchAll(/<small>([^<]*)<\/small>/g),m=>({lastChild:{textContent:m[1]}}));
+global.document={hidden:false,getElementById(id){assert(els[id],'missing #'+id);return els[id]},createElement:element,addEventListener(n,f){docEvents[n]=f},documentElement:element()};
 global.requestAnimationFrame=f=>raf.push(f);
 global.VideoDecoder=class {constructor(o){this.cb=o;this.decodeQueueSize=0;}configure(){this.state='configured';}close(){this.state='closed';}decode(d){this.cb.output({timestamp:d.data.timestamp,displayWidth:1280,displayHeight:720,close(){}});}};
 global.EncodedVideoChunk=class {constructor(d){this.data=d}};
 
 global.innerWidth=1280;global.innerHeight=720;global.devicePixelRatio=1;
+const plans=[];
+global.AudioContext=class {
+  constructor(){this.state='running';this.currentTime=2;this.destination={};}
+  createGain(){return {connect(){},disconnect(){},gain:{value:1,setTargetAtTime(v){this.value=v;}}};}
+  createBuffer(ch,n,rate){const a=Array.from({length:ch},()=>new Float32Array(n));return {duration:n/rate,getChannelData(c){return a[c]}}}
+  createBufferSource(){return {connect(g){this.out=g},start(t){plans.push([t,this.buffer,this.out])}}}
+};
 `;
 const checks=String.raw`
-ws={readyState:1,send(m){sent.push(JSON.parse(m));}};
+const standby=last=>({ok:true,phase:'STANDBY',last,launcher:'8.5'});
+const starting={ok:true,phase:'STARTING'};
+const ready={ok:true,phase:'VEHICLE_BT',version:'1.0.2+qca.8.2.1',mfi:{ready:true},screen:{id:0},video:{stream_active:false},connected_transport:'none'};
+const posts=()=>calls.filter(c=>c.method==='POST');
+const ticks=()=>[...timers].filter(([,t])=>t.f===poll);
+async function tick(...responses){
+  const pending=ticks();assert.equal(pending.length,1);
+  const [id,t]=pending[0];timers.delete(id);stamp+=t.delay;
+  replies.push(...responses);await t.f();assert.equal(replies.length,0);
+}
+const stopped=()=>{
+  assert.equal(launch,'idle');
+  assert(!start.hidden&&!start.disabled&&guide.hidden&&retry.hidden);
+  assert.equal(start.textContent,'启动 CarPlay');assert.equal(ticks().length,0);
+  assert.equal(granted,0);
+};
+stopped();
+assert.match(html,/连接日志 · 8\.5/);
+assert.match(detail.textContent,/麦克风.*车辆定位.*原车声道/);
+assert(!els['io-controls']&&!els.mic&&!els.gps&&!els.native);
+assert(!els['idle-screen'].hidden&&els['log-panel'].hidden);
+logBtn.onclick();assert(!panel.hidden);logBtn.onclick();assert(panel.hidden);
+windowEvents.pageshow();document.hidden=true;docEvents.visibilitychange();
+await start.onclick();document.hidden=false;docEvents.visibilitychange();
+assert.equal(sockets.length,0);assert.equal(calls.length,0);assert.equal(ac,null);
+console.log('PASS manual landing screen, three notices, no switches, idle logs and zero network traffic');
+await start.onclick();
+assert.equal(calls[0].url,'http://127.0.0.1:49530/api/status');
+for(let n=0;n<20&&ticks().length;n++)await tick();
+stopped();assert.match(detail.textContent,/未找到/);assert.equal(posts().length,0);
+replies.push(standby('idle'),starting);
+const click=start.onclick();start.onclick();start.onclick();await click;
+assert.equal(posts().length,1);assert(start.disabled&&guide.hidden);
+assert.equal(posts()[0].url,'http://127.0.0.1:49530/api/control');
+assert.equal(posts()[0].body,'{"action":"start"}');
+assert.deepEqual(posts()[0].headers,{'Content-Type':'application/json'});
+assert.equal(calls.at(-2).url,API+'/api/status');assert.equal(calls.at(-2).method,undefined);
+await tick();await tick(standby('failed'));stopped();assert.match(detail.textContent,/启动失败/);
+assert.equal(posts().length,1);assert.equal(sockets.length,0);
+replies.push(standby('failed'),starting);await start.onclick();
+for(let n=0;n<55&&ticks().length;n++)await tick();
+stopped();assert.match(detail.textContent,/启动超时/);assert.equal(posts().length,2);
+replies.push({...ready,version:'unknown'});await start.onclick();stopped();
+assert.equal(sockets.length,0);assert.equal(posts().length,2);
+console.log('PASS bounded offline check, one exact POST on rapid clicks, launch failure and timeout, unexpected receiver');
+replies.push({...ready,version:'1.0.2+qca.8.2'});await start.onclick();
+assert.equal(posts().length,2);assert.equal(ws.url,'ws://127.0.0.1:49530/ws');
+assert(guide.hidden===false&&start.hidden);const stale=ws;ws.open();
+await tick(standby('idle'));stopped();assert.equal(stale.readyState,3);
+await start.onclick(); // first status reply lost
+await tick(standby('exited'),null); // start accepted but reply lost
+const oldSockets=sockets.length;
+await tick();await tick();await tick(starting);await tick();
+assert.equal(sockets.length,oldSockets);assert.equal(posts().length,3);
+await tick(ready);
+assert.equal(ws.readyState,0);assert.equal(posts().length,3);
+assert.equal(ws.url,'ws://127.0.0.1:49530/ws');ws.open();
+stale.onmessage({data:new Uint8Array([3,0,0,0,66]).buffer});assert.equal(stream,0);
+assert.equal(granted,0);assert.match($('layout-info').textContent,/8\.5/);
+assert.equal(steps[0].className,'active');assert.equal(ticks().length,1);
+console.log('PASS existing receiver reused, standby after exit, lost GET and POST responses, delayed WS until receiver status');
+const cabins=()=>sent.filter(x=>x.type==='cabin');
+const cabin=(id,on)=>({type:'cabin',id,mic:on,gps:on,native:on});
 function marker(n){const b=new ArrayBuffer(5),v=new DataView(b);v.setUint8(0,3);v.setUint32(1,n,false);receive(b)}
 function frame(){const b=new ArrayBuffer(11),v=new DataView(b);v.setUint8(0,2);v.setUint8(1,1);v.setBigUint64(2,1n,false);receive(b)}
 const count=()=>sent.filter(e=>e.type==='frame_drawn').length;
 marker(71);frame();assert.equal(count(),0);marker(72);raf.shift()();assert.equal(count(),0);
-frame();assert.equal(count(),0);raf.shift()();assert.equal(count(),1);assert.equal(sent.at(-1).id,72);assert.equal(draws.length,1);
+frame();assert.equal(count(),0);assert.equal(cabins().length,0);
+raf.shift()();assert.equal(count(),1);assert.equal(draws.length,1);
+assert.deepEqual(sent.slice(-2),[{type:'frame_drawn',id:72},cabin(72,true)]);
 const mock=(n,reset=0)=>({wifi_channel:149,limits:{info:60,configured:60,setup:30},screen:{id:72,drawn:true,received:1+48*n,pts_us:2e6*n,pts_intervals:120*n,pts_resets:reset,late_gaps:3*n},video:{stream_active:true}});
 reportRates(mock(0));
 for(let i=0;i<24;i++){frame();frame();raf.shift()()}
@@ -41,7 +130,10 @@ assert.deepEqual(meters.map(x=>x.textContent),['60.0','24.0','24.0','12.0']);
 assert.equal(count(),1);assert.match($('limits').textContent,/5 GHz.*149.*60.*30/);assert.match($('quality').textContent,/跳绘 24.* 3/);
 console.log('PASS split counters and band: '+meters.map(x=>x.textContent).join('/')+' fps; '+$('limits').textContent);
 stamp+=2000;reportRates(mock(2,1));assert.equal(meters[0].textContent,'—');
-marker(73);frame();raf.shift()();assert.equal(count(),2);assert.equal(sent.at(-1).id,73);
+assert.deepEqual(cabins(),[cabin(72,true)]);
+marker(73);assert.deepEqual(sent.at(-1),cabin(72,false));
+frame();raf.shift()();assert.equal(count(),2);
+assert.deepEqual(sent.slice(-2),[{type:'frame_drawn',id:73},cabin(73,true)]);
 canvas.getBoundingClientRect=()=>({left:0,top:0,width:1280,height:720});
 canvas.setPointerCapture=()=>{};
 let c=sent.filter(t=>t.type==='touch').length;
@@ -70,13 +162,6 @@ assert.match($('drag-info').textContent,/原始移动.*60.0 Hz/);
 touch(point(stamp,40),'down');touch(point(stamp,41),'move');touch(point(stamp,42),'up');
 assert.equal(sent.filter(t=>t.type==='touch').length-c,125);
 console.log('PASS raw moves accepted once, same-pointer duplicates dropped, ordinary move fallback on fresh contact');
-const plans=[];
-global.AudioContext=class {
-  constructor(){this.state='running';this.currentTime=2;this.destination={};}
-  createGain(){return {connect(){},disconnect(){},gain:{value:1,setTargetAtTime(v){this.value=v;}}};}
-  createBuffer(ch,n,rate){const a=Array.from({length:ch},()=>new Float32Array(n));return {duration:n/rate,getChannelData(c){return a[c]}}}
-  createBufferSource(){return {connect(g){this.out=g},start(t){plans.push([t,this.buffer,this.out])}}}
-};
 function sound(kind,type,rate,ch){
  let buf=new ArrayBuffer(8+ch*2*rate/100);
  const v=new DataView(buf);
@@ -133,10 +218,20 @@ touch(point(stamp,640),'up');
 global.innerWidth=1280;stamp+=1000;chooseArea();assert.equal(sent.at(-1).index,0);
 checkDimensions(1280,720);assert.equal(currentRegion,0);
 console.log('PASS region requested once, touch scaled only after matching frames, return to wide');
-assert.deepEqual(access,{mic:false,gps:false,native:false});
-$('gps').onclick();assert.equal(sent.at(-1).gps,true);$('mic').onclick();assert.equal(sent.at(-1).mic,true);
-resetAccess();assert.equal(sent.at(-1).mic,false);assert.equal(sent.at(-1).gps,false);
-console.log('PASS cabin opt-in and revoke');
+document.hidden=true;docEvents.visibilitychange();docEvents.visibilitychange();
+assert.deepEqual(cabins(),[cabin(72,true),cabin(72,false),cabin(73,true),cabin(73,false)]);
+document.hidden=false;docEvents.visibilitychange();docEvents.visibilitychange();
+assert.equal(cabins().length,5);assert.deepEqual(cabins().at(-1),cabin(73,true));
+windowEvents.pagehide();marker(74);frame();raf.shift()();
+assert.equal(cabins().length,6);assert.deepEqual(cabins().at(-1),cabin(73,false));
+document.hidden=true;windowEvents.pageshow();assert.equal(cabins().length,6);
+sound(1,102,48000,2);assert.equal(tracks.size,0);
+document.hidden=false;docEvents.visibilitychange();
+assert.deepEqual(cabins().at(-1),cabin(74,true));
+reportCabin({...ready,screen:{id:73}});assert.equal(granted,74);
+reportCabin({...ready,screen:{id:74}});assert.deepEqual(cabins().at(-1),cabin(74,false));
+docEvents.visibilitychange();assert.equal(granted,0);
+console.log('PASS grant all three after draw ACK, one per stream, release on hide, visible restore, stale status ignored');
 
 // Replay the window from the 8.0 report. FakePhone keeps the encoded width fixed.
 function geometry(id,width,encoded=1770,origin=0){
@@ -280,6 +375,145 @@ mode=0;software=false;reset();frame();
 decoder.cb.error();frame();decoder.cb.error();frame();
 assert.deepEqual(modes,['prefer-hardware','no-preference','prefer-software']);
 console.log('PASS hardware preference and two fallback steps');
+ws.close();assert.equal(granted,0);assert.equal(stream,0);
+const socketsBefore=sockets.length;await tick();
+assert.equal(sockets.length,socketsBefore);await tick(ready);
+assert.equal(sockets.length,socketsBefore+1);ws.open();assert.equal(granted,0);
+marker(200);pic(1664);assert.deepEqual(cabins().at(-1),cabin(200,true));
+const unconfirmed={...mock(0),screen:{...mock(0).screen,id:200,drawn:false}};
+const drawnCount=count(),grants=cabins().length;
+reportRates(unconfirmed);
+assert.deepEqual(sent.slice(-2),[{type:'frame_drawn',id:200},cabin(200,true)]);
+unconfirmed.screen.drawn=true;reportRates(unconfirmed);reportRates(unconfirmed);
+assert.equal(count(),drawnCount+1);assert.equal(cabins().length,grants+1);
+document.hidden=true;docEvents.visibilitychange();unconfirmed.screen.drawn=false;
+reportRates(unconfirmed);assert.equal(cabins().length,grants+2);
+assert.deepEqual(cabins().at(-1),cabin(200,false));
+document.hidden=false;docEvents.visibilitychange();assert.equal(granted,200);
+console.log('PASS unconfirmed ACK retries cabin in order, stops once confirmed, hidden page never regrants');
+await tick(standby('failed'));stopped();assert.deepEqual(cabins().at(-1),cabin(200,false));
+assert.equal(posts().length,3);
+replies.push(ready);await start.onclick();assert.equal(posts().length,3);
+for(let n=0;n<16&&ticks().length;n++)await tick(ready);
+stopped();assert.match(detail.textContent,/画面通道连接超时/);
+console.log('PASS WS loss, re-check before reconnect, restore on fresh draw, stop releases, WS timeout and no repeated POST');
+replies.push(standby('idle'),starting);await start.onclick();
+assert.equal(posts().length,4);assert.equal(launch,'starting');
+for(let n=0;n<5;n++)await tick();
+await tick(ready);ws.open();
+await tick({...ready,phase:'VEHICLE_AP'});assert.equal(steps[1].className,'active');
+await tick({...ready,phase:'WIFI_JOINING'});assert.equal(steps[2].className,'active');
+await tick({...ready,phase:'STREAMING',connected_transport:'wireless'});
+assert.equal(steps[3].className,'active');assert.equal(granted,0);
+marker(201);pic(1664);
+assert.deepEqual(sent.slice(-2),[{type:'frame_drawn',id:201},cabin(201,true)]);
+assert.equal(posts().length,4);
+// The same page is frozen and resumed. Keep transport open while releasing cabin access.
+const live={...ready,phase:'STREAMING',connected_transport:'wireless',video:{stream_active:true},screen:{id:201,drawn:true}};
+const mediaBefore=ws,bridgeBefore=vehicleSocket,socketCount=sockets.length,postCount=posts().length;
+bridgeBefore.open();
+function sameSession(access){
+  assert.equal(launch,'ready');assert.equal(stream,201);assert.equal(video,true);
+  assert.equal(ws,mediaBefore);assert.equal(ws.readyState,WebSocket.OPEN);
+  assert.equal(vehicleSocket,bridgeBefore);assert.equal(vehicleSocket.readyState,WebSocket.OPEN);
+  assert.equal(sockets.length,socketCount);assert.equal(posts().length,postCount);
+  assert.equal(ticks().length,1);assert.equal(granted,access?201:0);
+}
+sameSession(true);
+document.hidden=true;docEvents.visibilitychange();sameSession(false);
+await tick(live);sameSession(false);
+document.hidden=false;docEvents.visibilitychange();sameSession(true);
+await tick(live);sameSession(true);
+windowEvents.pagehide({persisted:true});sameSession(false);
+stamp+=60000; // No JS callbacks while frozen.
+windowEvents.pageshow({persisted:true});sameSession(true);
+await tick(live);sameSession(true);
+assert.deepEqual(cabins().slice(-4),[false,true,false,true].map(on=>cabin(201,on)));
+console.log('PASS drawer hide/show and cached pagehide/pageshow retain media and vehicle sockets, no repeat start or restart');
+ws.close();await tick();await tick();await tick();stopped();
+assert.match(detail.textContent,/接收端无响应/);
+console.log('PASS normal start hand-off, Bluetooth / hotspot / Wi-Fi / CarPlay guide, fresh grant, receiver gone and retry available');
+const ready85={...ready,version:'1.0.2+qca.8.5'};
+const ap85={...ready85,phase:'VEHICLE_AP'};
+const hot85={...ap85,wifi_channel:6};
+const online85={...live,version:ready85.version};
+const canRetry=()=>{assert(!retry.hidden&&!retry.disabled);assert.equal(retry.textContent,'重新连接')};
+const oldNow=Date.now,baseTime=Date.now();
+Date.now=()=>baseTime+stamp;
+replies.push(standby('idle'),starting);await start.onclick();await tick(ready85);ws.open();
+const numPosts=posts().length;
+assert.match(steps[0].lastChild.textContent,/自动连接.*首次使用/);
+await tick({...ready85,adapter_alias:'Test Car'});assert.match(steps[0].lastChild.textContent,/首次使用.*Test Car/);
+await tick({...ready85,phase:'BT_PAIRING'});assert.match(steps[0].lastChild.textContent,/确认蓝牙配对/);
+for(const wifi_channel of [null,0,undefined]){
+  await tick({...ap85,wifi_channel});canRetry();assert.match(steps[1].lastChild.textContent,/确认车载热点/);
+}
+await tick(hot85);canRetry();assert.match(steps[1].lastChild.textContent,/热点已就绪/);
+for(const phase of ['WAIT_CABLE','WAITING']){
+  await tick({...hot85,phase,adapter_alias:'Test Car',retry_ms:30000});canRetry();
+  assert.match(steps[0].lastChild.textContent,/准备无线连接|自动重试/);
+  assert.doesNotMatch(steps[0].lastChild.textContent,/添加|配对/);
+}
+await tick({...hot85,phase:'WIFI_JOINING'});assert.match(steps[2].lastChild.textContent,/建立无线连接/);
+assert.match(labels.IAP_WAIT,/身份验证已通过/);assert.match(labels.WIFI_SENT,/已向 iPhone 发送/);
+console.log('PASS initial pairing guidance only on Bluetooth steps, automatic retry and wireless handoff labels');
+const phases=['AP_CHECK','AP_STALE','AP_BUSY','AP_INVALID','AP_RETRY','AP_RESTORED','AP_DHCP','BT_RECOVERING','BT_READY','IAP_WAIT','WIFI_SENT','IAP_START','AIRPLAY_TCP','PASSIVE'];
+const events85=phases.map((code,i)=>[Date.now()+i,code]);
+const passive={...hot85,events:[[Date.now()-1,'PRIVATE_PHONE_NAME'],...events85]};
+await tick(passive);canRetry();assert.match(steps[0].lastChild.textContent,/蓝牙引导未启动/);
+for(const code of phases)assert(history.some(([,msg])=>msg===labels[code]),code);
+assert(!JSON.stringify(history).includes('PRIVATE_PHONE_NAME'));
+for(let i=0;i<60;i++)await tick(passive);
+assert.equal(history.filter(([,msg])=>msg===labels.PASSIVE).length,1);
+assert(history.length<=80);assert.equal(posts().length,numPosts);
+console.log('PASS 8.5 start, AP check vs ready, passive event, stage logs, no raw payloads or repeated POST after 60s');
+document.hidden=true;docEvents.visibilitychange();await retry.onclick();
+assert.equal(posts().length,numPosts);document.hidden=false;docEvents.visibilitychange();
+replies.push({ok:true});const manual=retry.onclick();retry.onclick();await manual;await retry.onclick();
+assert.equal(posts().length,numPosts+1);assert.equal(posts().at(-1).url,API+'/api/control');
+assert.equal(posts().at(-1).body,'{"action":"restart"}');
+await tick({...hot85,events:[[Date.now(),'AP_MANUAL']]});assert(retry.disabled);await retry.onclick();
+assert(history.some(([,msg])=>msg===labels.AP_MANUAL));assert.equal(posts().length,numPosts+1);
+await tick(hot85);await tick({...hot85,phase:'WIFI_JOINING'});canRetry();
+await tick(online85);assert(retry.hidden&&retry.disabled);await retry.onclick();
+assert.equal(posts().length,numPosts+1);
+console.log('PASS hidden, cooldown and connected restart blocked, one exact restart POST on rapid taps');
+windowEvents.pagehide({persisted:true});ws.close();stamp+=120000;
+windowEvents.pageshow({persisted:true});await tick(hot85);
+assert.equal(launch,'ready');canRetry();ws.open();
+assert(history.some(([,msg])=>msg.includes('网页与本机接收端')));
+assert(history.some(([,msg])=>msg.includes('网页已连接本机接收端')));
+await tick({...ready85,phase:'PASSIVE'});canRetry();
+replies.push({ok:false});await retry.onclick();await tick(ap85);canRetry();
+assert(history.some(([,msg])=>msg.includes('未接受重连请求')));
+await tick(online85);assert(retry.hidden);marker(202);pic(1664);assert.equal(granted,202);
+console.log('PASS second trip after 120s freeze and local WS loss, retry after refusal, fresh frame');
+const oldReceiver=ws;
+windowEvents.pagehide({persisted:true});ws.close();stamp+=120000;
+windowEvents.pageshow({persisted:true});await tick(standby('exited'),starting);
+assert.equal(posts().length,numPosts+3);assert.equal(posts().at(-1).body,'{"action":"start"}');
+assert.equal(launch,'starting');assert(start.disabled&&guide.hidden);assert.equal(ws,null);
+await start.onclick();await tick(starting);await tick(ready85);ws.open();
+oldReceiver.onclose();assert.equal(ws.readyState,1);assert.equal(granted,0);
+await tick(online85);marker(203);pic(1664);assert.equal(granted,203);
+const recovered=ws;
+await tick(standby('exited'));stopped();assert.equal(recovered.readyState,3);
+assert.equal(posts().length,numPosts+3);
+console.log('PASS one automatic start after foreground supervisor exit, socket already closed, new frame and no restart loop');
+replies.push(ready85);await start.onclick();ws.open();
+const current=ws;await tick(standby('exited'),null);
+assert.equal(current.readyState,3);assert.equal(launch,'starting');assert.equal(granted,0);
+await tick(standby('exited'));stopped();
+assert.equal(posts().length,numPosts+4);
+for(const hide of ['away','hidden']){
+  replies.push(ready85);await start.onclick();ws.open();
+  if(hide==='away')windowEvents.pagehide();else{document.hidden=true;docEvents.visibilitychange();}
+  await tick(standby('exited'));stopped();
+  if(hide==='away')windowEvents.pageshow();else{document.hidden=false;docEvents.visibilitychange();}
+}
+assert.equal(posts().length,numPosts+4);
+console.log('PASS explicit tap resets exit budget, stale socket detached, lost POST reply bounded, no hidden restart');
+Date.now=oldNow;
 })();
 `;
-new Function('require',fixture+code.slice(0,cut)+resizeCode+checks)(require);
+new Function('require','html',fixture+app+checks)(require,html).catch(e=>{console.error(e);process.exitCode=1;});

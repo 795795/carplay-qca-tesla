@@ -1,0 +1,21 @@
+﻿CarPlay QCA 8.5 源码
+
+cars-build.tar.gz 含本次 carplay-d 的项目源文件及 Cargo.lock。基线为 8.4 沿用的 8.2.1。
+receiver-8.2.1-to-8.5.diff 列出所有接收端源文件变动，均在 carplay-d/src 下。
+待命程序源码在 ../src，WebApp 页面在 ../web/http/index.html。
+上游项目 https://github.com/adamexu/cars
+接收端许可证为 GPL-3.0-only，详见包根目录下的 LICENSE 和 NOTICE。
+
+在已配置 Rust 1.100.1、x86_64-unknown-linux-musl 目标、C/C++ 交叉工具链、CMake、Ninja、对应 sysroot 和依赖缓存的构建机上，解压后在 cars 工作区编译。
+此处记录 Cargo 入口。链接器、原生库和 sysroot 路径取决于编译环境。用户安装不需要重新编译。
+
+CARGO_PROFILE_DEV_DEBUG=0 OPENH264_NO_ASM=1 cargo rustc --target x86_64-unknown-linux-musl -p carplay-d --locked --offline -j 2 -- -Clinker-flavor=ld.lld
+
+在待命程序 src 目录内使用独立的 cargo target 目录。
+
+cargo test --offline --locked
+cargo rustc --offline --locked --release --target x86_64-unknown-linux-musl -- -Clinker-flavor=ld.lld
+
+应用目录内的网页回归测试使用 Node.js 运行。
+
+node tests/test-web.cjs

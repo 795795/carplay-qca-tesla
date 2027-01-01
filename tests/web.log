@@ -1,0 +1,106 @@
+PASS manual landing screen, three notices, no switches, idle logs and zero network traffic
+PASS bounded offline check, one exact POST on rapid clicks, launch failure and timeout, unexpected receiver
+CarPlay window 1280 720
+CarPlay window 1280 720
+PASS existing receiver reused, standby after exit, lost GET and POST responses, delayed WS until receiver status
+CarPlay layout 1280×720 → 1280×720 · 整帧
+CarPlay frame ready 1280 720
+PASS split counters and band: 60.0/24.0/24.0/12.0 fps; 5 GHz · 信道 149 · maxFPS 已声明 60 · 手机回报 30 · 帧周期 16.67 ms
+CarPlay layout 1280×720 → 1280×720 · 整帧
+CarPlay input sent
+CarPlay drag samples=240 moves=120 visibleHz=120.0 sentHz=60.0 gapMs=17 raw=false
+PASS browser 120 Hz coalesced samples, 60 Hz moves, 122 messages including down/up
+CarPlay drag samples=20 moves=20 visibleHz=20.0 sentHz=20.0 gapMs=50 raw=false
+PASS uncoalesced fallback visible samples and sends 20 Hz, no new input events generated
+CarPlay drag samples=120 moves=120 visibleHz=60.0 sentHz=60.0 gapMs=17 raw=true
+PASS raw moves accepted once, same-pointer duplicates dropped, ordinary move fallback on fresh contact
+CarPlay audio scheduled 48000 2 running
+PASS audio sample channels, concurrent prompt and music, continuous scheduling, duck and resume, stop
+PASS draw-only ACK, stale frame ignored, fresh ACK on stream change, PTS reset, skipped-frame and gap counts
+CarPlay audio scheduled 48000 2 running
+PASS 18 x 1024 media burst at 48kHz, overflow bounded by 900/250ms
+PASS immediate presentation during touch, normal RAF outside interaction
+CarPlay area request 73 1 860 720 1
+CarPlay layout 1280×720 → 1280×720 · 整帧
+CarPlay layout 852×720 → 852×720 · 直接窄屏
+CarPlay area request 73 0 1280 720 1
+CarPlay layout 1280×720 → 1280×720 · 整帧
+PASS region requested once, touch scaled only after matching frames, return to wide
+CarPlay window 1280 720
+CarPlay layout 1280×720 → 1280×720 · 整帧
+CarPlay window 1280 720
+PASS grant all three after draw ACK, one per stream, release on hide, visible restore, stale status ignored
+CarPlay layout 1770×1040 → 1180×1040 · 手机区域
+PASS 1770x1040 fixed envelope -> 1180x1040, full app height, corner and centre HID coordinates
+CarPlay area request 91 0 1920 1200 1
+CarPlay layout 1770×1040 → 1180×1040 · 手机区域
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay area request 91 1 1180 1040 1
+CarPlay layout 1770×1040 → 1180×1040 · 手机区域
+CarPlay layout 1180×1040 → 1180×1040 · 直接窄屏
+PASS fullscreen 1920x1200 -> return, two requests, stale ID and padding ignored, no second crop on compact frames
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay area request 91 1 1180 1040 1
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay layout 1280×720 → 1280×720 · 整帧
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay layout 1770×1040 → 1180×1040 · 切换回执
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay area request 91 1 1180 1040 1
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay area request 92 1 1180 1040 1
+PASS bad geometry, missing header, denied command, old reply, matching reply, header precedence and reconnect
+CarPlay layout 1770×1040 → 1180×1040 · 手机区域
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay area request 92 1 1180 1040 1
+PASS decoded frame keeps region through a queued display change
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+CarPlay area request 101 0 1920 1200 1
+CarPlay layout 1664×1040 → 1664×1040 · 整帧
+CarPlay area request 101 1 1180 1040 1
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+PASS INFOZ exact 1180x1040 -> 1920x1200 -> 1180x1040, 1664x1040 surface and edge/centre HID
+CarPlay layout 1664×1040 → 1664×1040 · 整帧
+CarPlay area request 102 1 1180 1040 1
+CarPlay area request 102 1 1180 1040 2
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+PASS no requests on unsupported phones, bounded retries, late compact area after wide launch
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+CarPlay window 1920 1200
+CarPlay area request 104 0 1920 1200 1
+CarPlay layout 1664×1040 → 1664×1040 · 整帧
+CarPlay window 1180 1040
+CarPlay area request 104 1 1180 1040 1
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+PASS CSS size observer and window resize debounce during intermediate sizes, one update per change
+PASS hardware preference and two fallback steps
+CarPlay window 1180 1040
+CarPlay layout 1664×1040 → 1664×1040 · 整帧
+CarPlay frame ready 1664 1040
+CarPlay window 1180 1040
+PASS unconfirmed ACK retries cabin in order, stops once confirmed, hidden page never regrants
+PASS WS loss, re-check before reconnect, restore on fresh draw, stop releases, WS timeout and no repeated POST
+CarPlay window 1180 1040
+CarPlay layout 1664×1040 → 1664×1040 · 整帧
+CarPlay frame ready 1664 1040
+CarPlay window 1180 1040
+PASS drawer hide/show and cached pagehide/pageshow retain media and vehicle sockets, no repeat start or restart
+PASS normal start hand-off, Bluetooth / hotspot / Wi-Fi / CarPlay guide, fresh grant, receiver gone and retry available
+CarPlay window 1180 1040
+PASS initial pairing guidance only on Bluetooth steps, automatic retry and wireless handoff labels
+PASS 8.5 start, AP check vs ready, passive event, stage logs, no raw payloads or repeated POST after 60s
+PASS hidden, cooldown and connected restart blocked, one exact restart POST on rapid taps
+CarPlay window 1180 1040
+CarPlay layout 1664×1040 → 1664×1040 · 整帧
+CarPlay frame ready 1664 1040
+PASS second trip after 120s freeze and local WS loss, retry after refusal, fresh frame
+CarPlay window 1180 1040
+CarPlay window 1180 1040
+CarPlay layout 1664×1040 → 1664×1040 · 整帧
+CarPlay frame ready 1664 1040
+PASS one automatic start after foreground supervisor exit, socket already closed, new frame and no restart loop
+CarPlay window 1180 1040
+CarPlay window 1180 1040
+CarPlay window 1180 1040
+PASS explicit tap resets exit budget, stale socket detached, lost POST reply bounded, no hidden restart
